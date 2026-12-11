@@ -1,85 +1,143 @@
 # nyx-gestures
 
-Touchpad gestures for GNOME Wayland — multi-finger swipes and pinches that tile windows, switch workspaces, toggle fullscreen, show the desktop, and take screenshots.
+Touchpad gestures for GNOME on Wayland: multi-finger swipes and pinches that tile windows, switch workspaces, toggle fullscreen, show the desktop and take screenshots.
 
-## Architecture (important)
+## Overview
 
-Two backends exist, but only one is recommended:
+GNOME's built-in touchpad gestures cover only a few actions. nyx-gestures maps three- and four-finger swipes and pinches to window-management actions by turning each gesture into the matching GNOME keyboard shortcut. It does not patch any system binary and adds no package-manager hooks.
 
-### Recommended: daemon + suppressor (what actually works)
+The recommended setup has two parts:
 
-- **`libinput-gestures` + `nyx-keyd` (daemon)** — reads the touchpad directly via libinput and injects the *real GNOME key chords* through a libei `RemoteDesktop` session. Works on any GNOME/Wayland version, no shell internals patched. This performs all the gesture actions.
-- **`nyx-native-suppress` (extension)** — a tiny GNOME Shell extension that disables **only** GNOME's own native swipe trackers so they don't fire alongside the daemon. It handles no gestures and injects no keys. Without it, GNOME's native 3-finger workspace swipe fires at the same time as the daemon's tile, and 4-finger-up shows a workspace preview alongside fullscreen.
+- **Daemon** (`libinput-gestures` + `nyx-keyd`): `libinput-gestures` reads the touchpad through libinput and runs `nyx-key` for each gesture. `nyx-keyd` keeps one libei session open through the XDG RemoteDesktop portal and injects real GNOME key chords, so every gesture action works without touching GNOME Shell internals. On X11, `nyx-key` uses `xdotool` instead.
+- **Suppressor** (`nyx-native-suppress@nyx.local`): a small GNOME Shell extension that disables only GNOME's own native swipe trackers, so they do not fire at the same time as the daemon. It handles no gestures and injects no keys, and it restores the trackers when disabled.
 
-Why both: GNOME's native `SwipeTracker` and libinput-gestures both see the same physical gesture. The suppressor removes the native half; the daemon provides the action.
+Both are needed because GNOME's native `SwipeTracker` and `libinput-gestures` see the same physical gesture: the suppressor removes the native half and the daemon performs the action.
 
-### Alternative: extension-only backend (`extension/`)
+An experimental extension-only backend in `extension/` (pure GJS, using `Clutter.Event.get_gesture_motion_delta`, GNOME 45 and later) is kept for reference and testing. It is not installed by default.
 
-A pure-GJS handler using `get_gesture_motion_delta` (GNOME 45+ only). Kept for reference/testing. It requires the compositor to expose `Clutter.Event.get_gesture_motion_delta` (probed live, not guessed from version strings). Not the recommended path on this machine.
+## Gesture map
 
-## Gesture map (daemon)
-
-| Gesture | Action | Key chord |
+| Gesture | Action | Key chord / command |
 |---|---|---|
-| 3-finger swipe left / right | tile window to left / right **half** (resize) | `super+Left` / `super+Right` |
-| 3-finger swipe up | app switcher | `super+Tab` |
-| 3-finger swipe down | begin interactive resize (arrow keys, Esc) | `alt+F8` |
-| 4-finger swipe left / right | switch workspace | `super+alt+Right` / `super+alt+Left` |
-| 4-finger swipe up | toggle fullscreen | `alt+F9` |
-| 4-finger swipe down | show desktop | `alt+F12` |
-| 3-finger pinch out | screenshot (file + clipboard) | `nyshot full` |
-| 3-finger pinch in | close window | `alt+F4` |
-| 4-finger pinch out | screenshot picker | `nyshot gui` |
-| 4-finger pinch in | show desktop | `alt+F12` |
+| 3-finger swipe left / right | Tile window to the left / right half | `super+Left` / `super+Right` |
+| 3-finger swipe up | App switcher | `super+Tab` |
+| 3-finger swipe down | Interactive resize (arrow keys, Esc to cancel) | `alt+F8` |
+| 4-finger swipe left / right | Switch workspace | `super+alt+Right` / `super+alt+Left` |
+| 4-finger swipe up | Toggle fullscreen | `alt+F9` |
+| 4-finger swipe down | Show desktop | `alt+F12` |
+| 3-finger pinch out | Screenshot to file and clipboard | `nyshot full` |
+| 3-finger pinch in | Close window | `alt+F4` |
+| 4-finger pinch out | Screenshot picker | `nyshot gui` |
+| 4-finger pinch in | Show desktop | `alt+F12` |
 
-## Direct keybindings (no gesture needed)
+The mapping lives in [`libinput-gestures.conf`](libinput-gestures.conf). `nyx-gestures-setup` assigns each chord to exactly one GNOME action and fails loudly if a chord is claimed twice.
+
+### Keyboard shortcuts (no gesture needed)
 
 | Chord | Action |
 |---|---|
-| `super+shift+Left` / `super+shift+Right` | tile focused window to left / right half |
-| `super+shift+Up` | move focused window to the **previous** workspace (back) |
-| `super+shift+Down` | move focused window to the **next** workspace (ahead) |
+| `super+shift+Left` / `super+shift+Right` | Tile focused window to the left / right half |
+| `super+shift+Up` | Move focused window to the previous workspace |
+| `super+shift+Down` | Move focused window to the next workspace |
 
-GNOME 50 note: the bindings use the HORIZONTAL actions (`move-to-workspace-right`
-/ `-left`) even though the chords are Up/Down. Its `_showWorkspaceSwitcher` handler
-silently rejects vertical UP/DOWN moves when dynamic workspaces use a horizontal
-(column) layout (`layout_rows === -1`), so binding to `-up`/`-down` made the chord
-do nothing. Right = higher-index/ahead, Left = lower-index/back. Top/bottom-half
-snapping stays unbound so these chords have a single owner.
+The suppressor extension applies these bindings in `enable()` and restores the old values in `disable()`. `nyx-gestures-setup` sets the same values for daemon-only installs; keep the two in sync.
 
-These bindings are applied by the **suppressor extension itself** (in `enable()`,
-via `Gio.Settings`) and restored on `disable()`, so they ship with the extension
-and replicate on any device — no separate setup-script run required. The setup
-script sets the same values as a fallback for daemon-only installs; keep the two
-in sync.
+GNOME 50 note: the Up/Down chords are bound to the horizontal actions (`move-to-workspace-right` / `-left`). With dynamic workspaces in a horizontal layout, GNOME silently ignores vertical moves, so binding `-up`/`-down` would do nothing.
+
+## Requirements
+
+- GNOME on Wayland (the daemon also works on X11 via `xdotool`)
+- `libinput-gestures` (TODO: confirm whether `install.sh` installs it or it must be installed first; the script currently only checks for it and installs its systemd unit)
+- Python 3 with `python-evdev` and `python-libei` (the installer puts them in a private venv under `/usr/local/lib/nyx-gestures` when they are missing)
+- Root access for files under `/usr/local`; the suppressor installs per user
+- A touchpad that reports at least four contacts, for four-finger gestures
+
+The suppressor's `metadata.json` declares GNOME Shell 50, the version it was verified on. The installer widens the installed copy to the running GNOME major version.
 
 ## Install
 
-See [`install.sh --help`](install.sh). `./install.sh` installs both parts (daemon + suppressor); `--backend=daemon` is the same, and `--backend=ext` is a deprecated alias with a warning.
-
-One command installs both parts:
-
 ```bash
-./install.sh            # installs daemon + suppressor (needs root for /usr/local)
+./install.sh
 ```
 
-Then **log out and back in once** so GNOME loads the suppressor (GJS caches extension modules per session; an enabled extension's code cannot be swapped live). `--backend=ext` is a deprecated alias for the same working combo — the old extension-only handler is experimental and is not installed by default.
+This installs the daemon and the suppressor, the `libinput-gestures` and `nyx-keyd` systemd user units, `~/.config/libinput-gestures.conf`, and the GNOME keybindings. Log out and back in once afterwards so GNOME Shell loads the suppressor.
 
-Diagnose: `./install.sh --doctor` (read-only), `./lib/nyx-preflight.sh`, `./lib/nyx-preflight.sh --json`.
+Other options:
 
-## Notes on fixes applied on the author's machine (2026-11-23)
+```bash
+./install.sh --status      # what is installed and running
+./install.sh --doctor      # read-only diagnosis of "my gesture does nothing"
+./install.sh --uninstall   # remove everything the script installed
+./install.sh --help
+```
 
-- 3-finger horizontal originally used `super+shift+Left/Right` (`move-to-side-*`, which only *moves* a window). Changed to `super+Left/Right` (`toggle-tiled-*`, which actually **resizes** to half).
-- The suppressor disables both native trackers: `Main.wm._workspaceAnimation._swipeTracker` (horizontal) and `Main.overview._swipeTracker` (vertical). Missing either causes double-actions (workspace switch with tile; workspace preview with fullscreen).
-- Injector latency reduced (`nyx-keyd.py` sleeps 30ms→12ms, throttle 80ms→30ms).
-- If GNOME logs `Disable GNOME Shell extensions after failure`, it sets `UserExtensionsEnabled=false` and silently disables *all* extensions. Re-enable with:
-  `gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell --method org.freedesktop.DBus.Properties.Set org.gnome.Shell.Extensions UserExtensionsEnabled '<true>'`
-- `B`: 4-finger-down show-desktop crashed once under heavy system swap (OOM, shell killed with signal 6). No code fix; keep system memory free.
+`--backend=daemon` is the same as the default. `--backend=ext` is a deprecated alias that installs the same daemon + suppressor combination with a warning.
 
-## Tests (working tree only, not shipped)
+## Troubleshooting
 
-`node dev/decisiontest.js libinput-gestures.conf` · `./testrig.sh` (isolated headless shell) · `./lib/nyx-preflight.sh`
+- Platform report: `./lib/nyx-preflight.sh` (or `--json` for machine-readable output).
+- Logs: `~/.local/state/nyx-gestures/nyx.log` (rotated at 256 KiB). Raise the level with `gsettings set org.gnome.shell.extensions.nyx-gestures level debug`.
+- Injector log: `journalctl --user -u nyx-keyd`. After four consecutive session failures `nyx-keyd` exits so systemd restarts it with a fresh connection.
+- If GNOME logs `Disable GNOME Shell extensions after failure`, it turns off all user extensions. Re-enable them with:
 
-## License
+  ```bash
+  gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell \
+    --method org.freedesktop.DBus.Properties.Set \
+    org.gnome.Shell.Extensions UserExtensionsEnabled '<true>'
+  ```
 
-MIT — see [LICENSE](LICENSE).
+## Repository structure
+
+```text
+.
+├── daemon/                  # nyx-key, nyx-keyd (libei injector), nyshot, interpreter resolver
+├── suppressor/              # GNOME Shell extension that disables native swipe trackers
+├── extension/               # Experimental extension-only backend (not installed by default)
+├── lib/                     # Shared shell helpers: logging, platform preflight
+├── schemas/                 # GSettings schema (log level)
+├── units/                   # systemd user units for libinput-gestures and nyx-keyd
+├── dev/                     # Test harnesses, probes and a uinput gesture synthesiser (not shipped)
+├── libinput-gestures.conf   # Gesture-to-chord mapping
+├── nyx-gestures-setup       # Applies the GNOME keybindings the chords rely on
+├── install.sh               # Installer, status, doctor, uninstall
+├── build-package.sh         # Builds the distributable tarball (runtime files only)
+├── build-extension.sh       # Builds the extension ZIP for the experimental backend
+├── lint.sh, eslint.config.mjs
+└── testrig.sh               # Isolated headless GNOME Shell test rig
+```
+
+## Development
+
+Tests run from the working tree and are not shipped in the tarball:
+
+```bash
+node dev/decisiontest.js libinput-gestures.conf   # gesture map vs daemon config, no GNOME needed
+./testrig.sh                                      # isolated headless GNOME Shell gates
+./lint.sh                                         # ESLint gate for the extension
+./lib/nyx-preflight.sh
+```
+
+Build:
+
+```bash
+./build-package.sh [output-dir]     # dist/nyx-gestures-<date>.tar.gz
+./build-extension.sh [output-dir]   # extension ZIP for the experimental backend
+```
+
+CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs the decision test, Python, shell and JavaScript syntax checks, a suppressor regression guard, and checks that the built tarball contains the suppressor.
+
+## Status
+
+Version 2.1.0 (see [`VERSION`](VERSION)); last updated November 2026. Verified on GNOME 50.
+
+## Contributing
+
+Issues and pull requests are welcome. Please run the decision test and `./lint.sh` before opening a pull request.
+
+## Licence
+
+GNU General Public License, version 3 or later. See [LICENSE](LICENSE). TODO: confirm; the previous README said MIT, and `LICENSE` holds only the GPL notice, not the full licence text.
+
+## Acknowledgements
+
+Gesture detection uses [libinput-gestures](https://github.com/bulletmark/libinput-gestures).
